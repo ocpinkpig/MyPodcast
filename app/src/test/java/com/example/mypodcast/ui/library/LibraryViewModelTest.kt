@@ -34,6 +34,7 @@ import org.junit.runner.Description
 import org.robolectric.annotation.Config
 import org.robolectric.RobolectricTestRunner
 import java.io.File
+import java.io.IOException
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -202,6 +203,62 @@ class LibraryViewModelTest {
         assertEquals(emptySet<String>(), viewModel.uiState.value.downloadedGuids)
     }
 
+    @Test
+    fun refreshSubscriptions_namesTheShowsThatFailed() = runTest {
+        val viewModel = viewModelWithFailures(showCount = 3, failing = setOf(2L))
+
+        viewModel.refreshSubscriptions()
+        advanceUntilIdle()
+
+        assertEquals("Couldn't refresh Podcast 2", viewModel.uiState.value.refreshMessage)
+        assertEquals(false, viewModel.uiState.value.isRefreshingSubscriptions)
+
+        viewModel.consumeRefreshMessage()
+        assertEquals(null, viewModel.uiState.value.refreshMessage)
+    }
+
+    @Test
+    fun refreshSubscriptions_showsNoMessageWhenEverythingRefreshes() = runTest {
+        val viewModel = viewModelWithFailures(showCount = 2, failing = emptySet())
+
+        viewModel.refreshSubscriptions()
+        advanceUntilIdle()
+
+        assertEquals(null, viewModel.uiState.value.refreshMessage)
+    }
+
+    @Test
+    fun refreshSubscriptions_shortensLongFailureLists() = runTest {
+        val two = viewModelWithFailures(showCount = 2, failing = setOf(1L, 2L))
+        val four = viewModelWithFailures(showCount = 4, failing = setOf(1L, 2L, 3L, 4L))
+
+        two.refreshSubscriptions()
+        four.refreshSubscriptions()
+        advanceUntilIdle()
+
+        assertEquals("Couldn't refresh Podcast 1 and Podcast 2", two.uiState.value.refreshMessage)
+        assertEquals("Couldn't refresh Podcast 1, Podcast 2 and 2 more", four.uiState.value.refreshMessage)
+    }
+
+    private fun kotlinx.coroutines.test.TestScope.viewModelWithFailures(
+        showCount: Int,
+        failing: Set<Long>
+    ): LibraryViewModel {
+        val libraryRepository = FakeLibraryRepository((1L..showCount).map { podcast(it) })
+        return LibraryViewModel(
+            getLibrary = GetLibraryUseCase(libraryRepository),
+            libraryRepository = libraryRepository,
+            episodeRepository = FakeEpisodeRepository(
+                existingEpisodes = emptyMap(),
+                fetchedEpisodes = emptyMap(),
+                failingPodcastIds = failing
+            ),
+            savedMomentRepository = FakeSavedMomentRepository(),
+            downloadEpisodeUseCase = downloadEpisodeUseCase(libraryRepository),
+            playerRepository = FakePlayerRepository()
+        ).also { advanceUntilIdle() }
+    }
+
     private fun podcast(id: Long) = Podcast(
         id = id,
         title = "Podcast $id",
@@ -232,7 +289,7 @@ class LibraryViewModelTest {
         )
 }
 
-private class FakeEpisodeAudioDownloader : EpisodeAudioDownloader {
+internal class FakeEpisodeAudioDownloader : EpisodeAudioDownloader {
     override suspend fun download(
         episodeGuid: String,
         audioUrl: String,
@@ -254,7 +311,7 @@ class MainDispatcherRule(
     }
 }
 
-private class FakeLibraryRepository(
+internal class FakeLibraryRepository(
     subscriptions: List<Podcast>,
     downloads: List<Episode> = emptyList()
 ) : LibraryRepository {
@@ -288,10 +345,13 @@ private class FakeLibraryRepository(
 private class FakeEpisodeRepository(
     private val existingEpisodes: Map<Long, List<Episode>>,
     private val fetchedEpisodes: Map<Long, List<Episode>>,
-    private val newEpisodeCounts: Map<Long, Int> = emptyMap()
+    private val newEpisodeCounts: Map<Long, Int> = emptyMap(),
+    private val failingPodcastIds: Set<Long> = emptySet()
 ) : EpisodeRepository {
-    override suspend fun fetchEpisodesForPodcast(podcastId: Long, feedUrl: String): List<Episode> =
-        fetchedEpisodes[podcastId].orEmpty()
+    override suspend fun fetchEpisodesForPodcast(podcastId: Long, feedUrl: String): List<Episode> {
+        if (podcastId in failingPodcastIds) throw IOException("feed unavailable")
+        return fetchedEpisodes[podcastId].orEmpty()
+    }
 
     override fun observeEpisodesForPodcast(podcastId: Long): Flow<List<Episode>> =
         flowOf(existingEpisodes[podcastId].orEmpty())
@@ -325,7 +385,7 @@ private class FakeSavedMomentRepository(
     override suspend fun deleteMoment(id: Long) = Unit
 }
 
-private class FakePlayerRepository : PlayerRepository {
+internal class FakePlayerRepository : PlayerRepository {
     override val playerState: StateFlow<com.example.mypodcast.domain.model.PlayerState> =
         MutableStateFlow(com.example.mypodcast.domain.model.PlayerState())
 
