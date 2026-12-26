@@ -1,5 +1,6 @@
 package com.example.mypodcast.ui.library
 
+import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.mypodcast.domain.model.Episode
@@ -14,6 +15,7 @@ import com.example.mypodcast.domain.model.TranscriptStatus
 import com.example.mypodcast.domain.usecase.episode.DownloadEpisodeUseCase
 import com.example.mypodcast.domain.usecase.library.GetLibraryUseCase
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,6 +28,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
+private const val TAG = "LibraryViewModel"
 private const val SEVEN_DAYS_MS = 7L * 24 * 60 * 60 * 1000
 
 enum class LibraryTab(val title: String) {
@@ -52,6 +55,7 @@ data class LibraryUiState(
     val savedMoments: List<SavedMoment> = emptyList(),
     val selectedTab: LibraryTab = LibraryTab.SUBSCRIPTIONS,
     val isRefreshingSubscriptions: Boolean = false,
+    val refreshMessage: String? = null,
     val newEpisodeCounts: Map<Long, Int> = emptyMap(),
     val isSearchActive: Boolean = false,
     val searchQuery: String = "",
@@ -166,21 +170,35 @@ class LibraryViewModel @Inject constructor(
         _uiState.update { it.copy(searchQuery = query).withSearchResults(subscriptionEpisodes) }
     }
 
+    fun consumeRefreshMessage() = _uiState.update { it.copy(refreshMessage = null) }
+
     fun refreshSubscriptions() {
         if (_uiState.value.isRefreshingSubscriptions) return
 
         val subscriptions = _uiState.value.subscriptions
         _uiState.update { it.copy(isRefreshingSubscriptions = true) }
         viewModelScope.launch {
+            val failedTitles = mutableListOf<String>()
             subscriptions.forEach { podcast ->
-                runCatching {
+                try {
                     episodeRepository.fetchEpisodesForPodcast(
                         podcastId = podcast.id,
                         feedUrl = podcast.feedUrl
                     )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // One bad feed must not stop the rest from refreshing.
+                    Log.w(TAG, "Refresh failed for ${podcast.feedUrl}", e)
+                    failedTitles += podcast.title
                 }
             }
-            _uiState.update { it.copy(isRefreshingSubscriptions = false) }
+            _uiState.update {
+                it.copy(
+                    isRefreshingSubscriptions = false,
+                    refreshMessage = refreshFailureMessage(failedTitles)
+                )
+            }
         }
     }
 
@@ -233,6 +251,13 @@ class LibraryViewModel @Inject constructor(
     fun cancelDownload(episodeGuid: String) {
         downloadJobs[episodeGuid]?.cancel()
     }
+}
+
+private fun refreshFailureMessage(titles: List<String>): String? = when (titles.size) {
+    0 -> null
+    1 -> "Couldn't refresh ${titles[0]}"
+    2 -> "Couldn't refresh ${titles[0]} and ${titles[1]}"
+    else -> "Couldn't refresh ${titles[0]}, ${titles[1]} and ${titles.size - 2} more"
 }
 
 private fun LibraryUiState.withSearchResults(subscriptionEpisodes: List<Episode>): LibraryUiState {

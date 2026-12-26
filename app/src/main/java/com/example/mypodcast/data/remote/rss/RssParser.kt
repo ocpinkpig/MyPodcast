@@ -10,6 +10,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.xmlpull.v1.XmlPullParser
+import org.xmlpull.v1.XmlPullParserException
 import java.text.SimpleDateFormat
 import java.util.Locale
 import javax.inject.Inject
@@ -22,9 +23,17 @@ class RssParser @Inject constructor(private val okHttpClient: OkHttpClient) {
         SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssZ", Locale.ENGLISH)
     )
 
+    /**
+     * @throws FeedUnavailableException if the URL answers with something other than a feed.
+     * The status code alone can't tell: some hosts redirect blocked clients to an HTML
+     * error page that is itself served with a 200, so the root element is checked too.
+     */
     suspend fun parse(feedUrl: String): RssFeed = withContext(Dispatchers.IO) {
         val request = Request.Builder().url(feedUrl).build()
         val responseBody = okHttpClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) {
+                throw FeedUnavailableException("Feed returned HTTP ${response.code}")
+            }
             response.body?.string() ?: ""
         }
 
@@ -39,6 +48,7 @@ class RssParser @Inject constructor(private val okHttpClient: OkHttpClient) {
         val feedItunesSummaryBuf = StringBuilder()
         val episodes = mutableListOf<RssEpisode>()
 
+        var seenFeedRoot = false
         var inItem = false
         var inImage = false
         var currentTag: String? = null
@@ -60,6 +70,12 @@ class RssParser @Inject constructor(private val okHttpClient: OkHttpClient) {
             when (eventType) {
                 XmlPullParser.START_TAG -> {
                     val tag = parser.name
+                    if (!seenFeedRoot) {
+                        if (tag !in FEED_ROOT_TAGS) {
+                            throw FeedUnavailableException("Expected a feed but got <$tag>")
+                        }
+                        seenFeedRoot = true
+                    }
                     currentTag = tag
                     when {
                         tag == "item" -> {
@@ -156,8 +172,15 @@ class RssParser @Inject constructor(private val okHttpClient: OkHttpClient) {
                 }
             }
 
-            eventType = parser.next()
+            eventType = try {
+                parser.next()
+            } catch (e: XmlPullParserException) {
+                // Markup that breaks before any root element was never a feed.
+                if (seenFeedRoot) throw e
+                throw FeedUnavailableException("Response is not a feed", e)
+            }
         }
+        if (!seenFeedRoot) throw FeedUnavailableException("Feed response was empty")
 
         val feedDescription = sequenceOf(
             feedDescriptionBuf.toString().trim(),
@@ -188,5 +211,9 @@ class RssParser @Inject constructor(private val okHttpClient: OkHttpClient) {
             1 -> parts[0]
             else -> 0
         }
+    }
+
+    private companion object {
+        val FEED_ROOT_TAGS = setOf("rss", "feed", "rdf:RDF")
     }
 }

@@ -46,6 +46,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
@@ -109,6 +111,7 @@ fun LibraryScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     var pendingDelete by remember { mutableStateOf<Episode?>(null) }
     var overflowExpanded by remember { mutableStateOf(false) }
+    val snackbarHostState = remember { SnackbarHostState() }
     val searchFocusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
     val tabs = remember { LibraryTab.entries.toList() }
@@ -127,6 +130,12 @@ fun LibraryScreen(
             .distinctUntilChanged()
             .collect { page -> viewModel.selectTab(tabs[page]) }
     }
+    LaunchedEffect(state.refreshMessage) {
+        state.refreshMessage?.let { message ->
+            snackbarHostState.showSnackbar(message)
+            viewModel.consumeRefreshMessage()
+        }
+    }
     LaunchedEffect(state.isSearchActive) {
         if (state.isSearchActive) {
             searchFocusRequester.requestFocus()
@@ -136,6 +145,12 @@ fun LibraryScreen(
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.surface,
+        snackbarHost = {
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier.padding(bottom = LocalMiniPlayerInset.current)
+            )
+        },
         topBar = {
             TopAppBar(
                 title = {

@@ -4,6 +4,7 @@ import androidx.room.Room
 import com.example.mypodcast.data.local.AppDatabase
 import com.example.mypodcast.data.local.entity.PodcastEntity
 import com.example.mypodcast.data.remote.api.PodcastApiService
+import com.example.mypodcast.data.remote.api.dto.ItunesEpisodeResponse
 import com.example.mypodcast.data.remote.api.dto.ItunesResult
 import com.example.mypodcast.data.remote.api.dto.ItunesSearchResponse
 import junit.framework.TestCase.assertEquals
@@ -99,6 +100,13 @@ private class RecordingPodcastApiService : PodcastApiService {
         lookupCalls += 1
         return lookupResponse
     }
+
+    override suspend fun lookupEpisodes(
+        podcastId: Long,
+        media: String,
+        entity: String,
+        limit: Int
+    ): ItunesEpisodeResponse = ItunesEpisodeResponse(results = emptyList())
 
     override suspend fun searchByCategory(
         category: String,

@@ -13,6 +13,7 @@ import com.example.mypodcast.domain.usecase.episode.GetEpisodesForPodcastUseCase
 import com.example.mypodcast.domain.usecase.library.SubscribeToPodcastUseCase
 import com.example.mypodcast.domain.usecase.podcast.GetPodcastDetailUseCase
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -108,6 +109,8 @@ class PodcastDetailViewModel @Inject constructor(
                 val refreshed = getPodcastDetail(podcastId)
                 _uiState.update { it.copy(isLoading = false, podcast = refreshed) }
             }.onFailure { err ->
+                // A newer load replaced this one; its state isn't ours to touch.
+                if (err is CancellationException) throw err
                 _uiState.update { it.copy(isLoading = false, error = err.message) }
             }
         }
@@ -125,11 +128,14 @@ class PodcastDetailViewModel @Inject constructor(
                 val refreshed = getPodcastDetail(podcastId)
                 _uiState.update { it.copy(podcast = refreshed) }
             }.onFailure { err ->
+                if (err is CancellationException) throw err
                 _uiState.update { it.copy(error = err.message) }
             }
             _uiState.update { it.copy(isRefreshing = false) }
         }
     }
+
+    fun consumeError() = _uiState.update { it.copy(error = null) }
 
     fun toggleSubscription(podcastId: Long) {
         viewModelScope.launch {

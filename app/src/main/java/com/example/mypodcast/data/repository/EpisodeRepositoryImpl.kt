@@ -4,28 +4,38 @@ import com.example.mypodcast.data.local.dao.EpisodeDao
 import com.example.mypodcast.data.local.dao.PodcastDao
 import com.example.mypodcast.data.local.dao.TopShowRow
 import com.example.mypodcast.data.local.entity.EpisodeEntity
+import com.example.mypodcast.data.remote.api.PodcastApiService
+import com.example.mypodcast.data.remote.api.dto.ItunesEpisode
+import com.example.mypodcast.data.remote.rss.FeedUnavailableException
 import com.example.mypodcast.data.remote.rss.RssParser
 import com.example.mypodcast.data.remote.rss.model.RssEpisode
 import com.example.mypodcast.domain.model.Episode
 import com.example.mypodcast.domain.model.Podcast
 import com.example.mypodcast.domain.model.TopShow
 import com.example.mypodcast.domain.repository.EpisodeRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import java.time.Instant
 import javax.inject.Inject
 
 class EpisodeRepositoryImpl @Inject constructor(
     private val rssParser: RssParser,
+    private val api: PodcastApiService,
     private val episodeDao: EpisodeDao,
     private val podcastDao: PodcastDao
 ) : EpisodeRepository {
 
     override suspend fun fetchEpisodesForPodcast(podcastId: Long, feedUrl: String): List<Episode> {
-        val feed = rssParser.parse(feedUrl)
+        val feed = try {
+            rssParser.parse(feedUrl)
+        } catch (e: FeedUnavailableException) {
+            return fetchEpisodesFromApple(podcastId, feedError = e)
+        }
         val parsed = feed.episodes.map { it.toEntity(podcastId) }
 
         // Preserve any saved progress before upsert — RSS doesn't carry it.
@@ -60,6 +70,35 @@ class EpisodeRepositoryImpl @Inject constructor(
 
         val podcastArtwork = existingPodcast?.artworkUrl
         return merged.map { it.toDomain(podcastArtwork) }
+    }
+
+    /**
+     * Fallback for shows whose host refuses our requests: Apple's directory lists
+     * the same episodes under the same guids.
+     *
+     * Only adds episodes we don't have. Apple's rows lack transcripts, file sizes
+     * and rich show notes, so they must not replace ones that came from the feed.
+     * When the feed works again, its upsert replaces the rows added here.
+     *
+     * @throws FeedUnavailableException [feedError], if Apple can't help either.
+     */
+    private suspend fun fetchEpisodesFromApple(
+        podcastId: Long,
+        feedError: FeedUnavailableException
+    ): List<Episode> {
+        val episodes = try {
+            api.lookupEpisodes(podcastId).results.mapNotNull { it.toEntityOrNull(podcastId) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            feedError.addSuppressed(e)
+            throw feedError
+        }
+        if (episodes.isEmpty()) throw feedError
+
+        episodeDao.insertAllIgnore(episodes)
+        val podcastArtwork = podcastDao.getById(podcastId)?.artworkUrl
+        return episodeDao.getByGuids(episodes.map { it.guid }).map { it.toDomain(podcastArtwork) }
     }
 
     override fun observeEpisodesForPodcast(podcastId: Long): Flow<List<Episode>> {
@@ -137,6 +176,31 @@ class EpisodeRepositoryImpl @Inject constructor(
         transcriptUrl = transcriptUrl,
         transcriptType = transcriptType
     )
+
+    private fun ItunesEpisode.toEntityOrNull(podcastId: Long): EpisodeEntity? {
+        if (wrapperType != "podcastEpisode") return null
+        val audioUrl = episodeUrl?.takeIf { it.isNotBlank() } ?: return null
+        return EpisodeEntity(
+            guid = episodeGuid?.takeIf { it.isNotBlank() } ?: audioUrl,
+            podcastId = podcastId,
+            title = trackName.orEmpty(),
+            description = description?.takeIf { it.isNotBlank() }?.plainTextToHtml(),
+            audioUrl = audioUrl,
+            artworkUrl = artworkUrl,
+            publishedAt = releaseDate
+                ?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() }
+                ?: 0L,
+            durationSeconds = ((trackTimeMillis ?: 0L) / 1000).toInt(),
+            fileSizeBytes = 0L
+        )
+    }
+
+    /** Show notes are rendered as HTML, which would otherwise collapse line breaks. */
+    private fun String.plainTextToHtml(): String =
+        replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace("\n", "<br>")
 
     private fun EpisodeEntity.toDomain(podcastArtworkFallback: String?) = Episode(
         guid = guid,

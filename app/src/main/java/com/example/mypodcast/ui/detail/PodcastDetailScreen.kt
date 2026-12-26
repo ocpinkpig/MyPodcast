@@ -40,6 +40,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
@@ -87,6 +89,16 @@ fun PodcastDetailScreen(
     LaunchedEffect(podcastId) { viewModel.load(podcastId) }
     val state by viewModel.uiState.collectAsStateWithLifecycle()
 
+    // With no podcast loaded the error fills the screen instead (see below).
+    val snackbarHostState = remember { SnackbarHostState() }
+    val hasRefreshError = state.error != null && state.podcast != null
+    LaunchedEffect(hasRefreshError) {
+        if (hasRefreshError) {
+            snackbarHostState.showSnackbar("Couldn't refresh episodes")
+            viewModel.consumeError()
+        }
+    }
+
     val playerViewModel: MainScreenViewModel = hiltViewModel()
     // Subscribe ONLY to the narrow "is an episode loaded" flag — the full
     // playerState ticks every 500ms during playback and would recompose
@@ -99,7 +111,15 @@ fun PodcastDetailScreen(
     Scaffold(
         // Let the hero artwork extend behind the status bar — the hero
         // applies its own statusBarsPadding to the action row.
-        contentWindowInsets = WindowInsets(0)
+        contentWindowInsets = WindowInsets(0),
+        snackbarHost = {
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .navigationBarsPadding()
+                    .padding(bottom = LocalMiniPlayerInset.current)
+            )
+        }
     ) { padding ->
         Box(modifier = Modifier.fillMaxSize().padding(padding)) {
         BackdropRecorder(
